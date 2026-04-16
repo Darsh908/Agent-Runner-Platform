@@ -609,7 +609,7 @@ export default function IDE() {
   };
 
   return (
-    <div className="flex h-screen">
+    <div className="flex h-full w-full">
       {/* Sidebar */}
       <div className="flex flex-col items-center bg-[#23272e] w-12 py-2 border-r border-gray-800">
         <Tooltip

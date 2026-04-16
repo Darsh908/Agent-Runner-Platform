@@ -2,6 +2,23 @@ This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-
 
 ## Getting Started
 
+### 1) Start Postgres
+
+You need a Postgres database and a user that can:
+
+- create tables in `public`
+- create schemas + tables (for per-agent schema storage)
+
+Set `DATABASE_URL` in `.env.local` (see `.env.local.example`).
+
+### 2) Create the main table (optional)
+
+The app will auto-create `public.agents` on first API call, but you can create it manually:
+
+```bash
+psql "$DATABASE_URL" -f db/schema.sql
+```
+
 First, run the development server:
 
 ```bash
