@@ -4,21 +4,14 @@ import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
-  Box,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableRow,
-  TextField,
-  Typography,
-} from "@mui/material";
+  Check,
+  CircleAlert,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+} from "lucide-react";
 
 const Editor = dynamic(() => import("@monaco-editor/react"), { ssr: false });
 
@@ -49,21 +42,19 @@ async function readJson(res: Response) {
 
 export default function AgentsPage() {
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<number | null>(null);
+  const [mode, setMode] = useState<"create" | "edit">("create");
   const [busy, setBusy] = useState(false);
 
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createAgentName, setCreateAgentName] = useState("");
-  const [createSchemaName, setCreateSchemaName] = useState("");
-  const [createCode, setCreateCode] = useState(DEFAULT_CODE);
+  const [notice, setNotice] = useState<
+    | { kind: "error" | "success"; message: string }
+    | null
+  >(null);
 
-  const [editOpen, setEditOpen] = useState(false);
-  const [editId, setEditId] = useState<number | null>(null);
-  const [editAgentName, setEditAgentName] = useState("");
-  const [editCode, setEditCode] = useState("");
+  const [agentName, setAgentName] = useState("");
+  const [schemaName, setSchemaName] = useState("");
+  const [code, setCode] = useState(DEFAULT_CODE);
 
-  const [runOpen, setRunOpen] = useState(false);
-  const [runId, setRunId] = useState<number | null>(null);
   const [runUrl, setRunUrl] = useState("https://example.com");
   const [runOutput, setRunOutput] = useState<string>("");
 
@@ -71,370 +62,416 @@ export default function AgentsPage() {
     return new Map(agents.map((a) => [a.id, a]));
   }, [agents]);
 
-  async function refresh() {
-    setError(null);
+  const selectedAgent = selectedAgentId ? agentsById.get(selectedAgentId) : null;
+
+  async function refresh(selectId?: number) {
     const res = await fetch("/api/agents", { cache: "no-store" });
     const json = await readJson(res);
     if (!res.ok) {
-      setError(json?.error ?? "Failed to load agents.");
+      setNotice({
+        kind: "error",
+        message: json?.error ?? "Failed to load agents.",
+      });
       return;
     }
-    setAgents(json?.agents ?? []);
+    const nextAgents: Agent[] = json?.agents ?? [];
+    setAgents(nextAgents);
+    if (selectId) {
+      setSelectedAgentId(selectId);
+      return;
+    }
+    if (nextAgents.length > 0 && selectedAgentId == null && mode === "edit") {
+      setSelectedAgentId(nextAgents[0]!.id);
+    }
   }
 
   useEffect(() => {
     refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function onCreate() {
+  async function loadAgent(agentId: number) {
     setBusy(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/agents", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          agentName: createAgentName,
-          schemaName: createSchemaName,
-          code: createCode,
-        }),
-      });
-      const json = await readJson(res);
-      if (!res.ok) {
-        setError(json?.error ?? "Create failed.");
-        return;
-      }
-      setCreateOpen(false);
-      setCreateAgentName("");
-      setCreateSchemaName("");
-      setCreateCode(DEFAULT_CODE);
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function openEdit(agentId: number) {
-    setBusy(true);
-    setError(null);
+    setNotice(null);
     try {
       const res = await fetch(`/api/agents/${agentId}`, { cache: "no-store" });
       const json = await readJson(res);
       if (!res.ok) {
-        setError(json?.error ?? "Failed to load agent.");
+        setNotice({
+          kind: "error",
+          message: json?.error ?? "Failed to load agent.",
+        });
         return;
       }
-      setEditId(agentId);
-      setEditAgentName(json?.agent?.agentName ?? "");
-      setEditCode(json?.code ?? "");
-      setEditOpen(true);
+      setSelectedAgentId(agentId);
+      setMode("edit");
+      setAgentName(json?.agent?.agentName ?? "");
+      setSchemaName(json?.agent?.schemaName ?? "");
+      setCode(json?.code ?? "");
+      setRunOutput("");
     } finally {
       setBusy(false);
     }
   }
 
-  async function onSaveEdit() {
-    if (!editId) return;
+  function startCreate() {
+    setMode("create");
+    setSelectedAgentId(null);
+    setAgentName("");
+    setSchemaName("");
+    setCode(DEFAULT_CODE);
+    setRunOutput("");
+    setNotice(null);
+  }
+
+  async function onSave() {
     setBusy(true);
-    setError(null);
+    setNotice(null);
     try {
-      const res = await fetch(`/api/agents/${editId}`, {
+      if (mode === "create") {
+        const res = await fetch("/api/agents", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            agentName,
+            schemaName,
+            code,
+          }),
+        });
+        const json = await readJson(res);
+        if (!res.ok) {
+          setNotice({ kind: "error", message: json?.error ?? "Create failed." });
+          return;
+        }
+        const newId = json?.agent?.id as number | undefined;
+        setNotice({ kind: "success", message: "Agent created." });
+        await refresh(newId);
+        if (newId) {
+          await loadAgent(newId);
+        } else {
+          await refresh();
+        }
+        return;
+      }
+
+      if (!selectedAgentId) {
+        setNotice({ kind: "error", message: "Select an agent to edit." });
+        return;
+      }
+
+      const res = await fetch(`/api/agents/${selectedAgentId}`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ agentName: editAgentName, code: editCode }),
+        body: JSON.stringify({ agentName, code }),
       });
       const json = await readJson(res);
       if (!res.ok) {
-        setError(json?.error ?? "Update failed.");
+        setNotice({ kind: "error", message: json?.error ?? "Update failed." });
         return;
       }
-      setEditOpen(false);
-      await refresh();
+      setNotice({ kind: "success", message: "Saved." });
+      await refresh(selectedAgentId);
     } finally {
       setBusy(false);
     }
   }
 
-  async function openRun(agentId: number) {
-    setError(null);
-    setRunId(agentId);
-    setRunOutput("");
-    setRunOpen(true);
-  }
-
   async function onRun() {
-    if (!runId) return;
+    if (!selectedAgentId) {
+      setNotice({ kind: "error", message: "Select an agent to run." });
+      return;
+    }
     setBusy(true);
-    setError(null);
+    setNotice(null);
     try {
-      const res = await fetch(`/api/agents/${runId}/run`, {
+      const res = await fetch(`/api/agents/${selectedAgentId}/run`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ url: runUrl }),
       });
       const json = await readJson(res);
       if (!res.ok) {
-        setError(json?.error ?? "Run failed.");
+        setNotice({ kind: "error", message: json?.error ?? "Run failed." });
         return;
       }
       setRunOutput(JSON.stringify(json, null, 2));
+      setNotice({ kind: "success", message: "Run complete (rows inserted)." });
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Box sx={{ p: 3 }}>
-      {/* <Stack direction="row" alignItems="center" justifyContent="space-between"> */}
-      <Stack direction="row">
-        <Stack useFlexGap={true}>
-          <Typography variant="h5">Agents</Typography>
-          <Typography variant="body2" sx={{ opacity: 0.8 }}>
-            Create an agent (schema + code), then run it to insert rows into{" "}
-            <code>{`<schema>.data`}</code>.
-          </Typography>
-        </Stack>
-        {/* <Stack direction="row" gap={1}> */}
-        <Stack direction="row">
-          <Button component={Link} href="/" variant="outlined">
-            Back to IDE
-          </Button>
-          <Button
-            variant="contained"
-            onClick={() => setCreateOpen(true)}
-            disabled={busy}
+    <div className="flex h-full w-full bg-[#0b1020] text-slate-100">
+      <aside className="flex w-[340px] flex-col border-r border-slate-800 bg-[#070b16]">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold">Agents</div>
+            <div className="truncate text-xs text-slate-400">
+              Each agent = DB schema + <code>agent.js</code>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-900/40 px-2.5 py-1.5 text-xs hover:bg-slate-900/70 disabled:opacity-60"
+              onClick={() => refresh(selectedAgentId ?? undefined)}
+              disabled={busy}
+              title="Refresh"
+            >
+              <RefreshCw size={14} />
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold hover:bg-indigo-500 disabled:opacity-60"
+              onClick={startCreate}
+              disabled={busy}
+            >
+              <Plus size={14} />
+              New
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-2">
+          {agents.length === 0 ? (
+            <div className="px-3 py-3 text-sm text-slate-400">
+              No agents yet. Click <span className="font-semibold">New</span>.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1">
+              {agents.map((agent) => {
+                const active = selectedAgentId === agent.id;
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    className={[
+                      "flex w-full items-start justify-between gap-2 rounded-md px-3 py-2 text-left",
+                      active
+                        ? "bg-slate-800/60 ring-1 ring-slate-600"
+                        : "hover:bg-slate-900/40",
+                    ].join(" ")}
+                    onClick={() => loadAgent(agent.id)}
+                    disabled={busy}
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold">
+                        {agent.agentName}
+                      </div>
+                      <div className="truncate text-xs text-slate-400">
+                        <span className="text-slate-500">schema:</span>{" "}
+                        <code className="text-slate-300">{agent.schemaName}</code>
+                      </div>
+                      <div className="truncate text-[11px] text-slate-500">
+                        updated {new Date(agent.updatedAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="mt-0.5 shrink-0 rounded bg-slate-900/40 px-2 py-0.5 text-[11px] text-slate-300">
+                      #{agent.id}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-slate-800 px-4 py-3">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 text-sm text-slate-300 hover:text-white"
           >
-            New Agent
-          </Button>
-        </Stack>
-      </Stack>
+            Back to IDE
+          </Link>
+        </div>
+      </aside>
 
-      {error ? (
-        <Box
-          sx={{ mt: 2, p: 2, border: "1px solid", borderColor: "error.main" }}
-        >
-          <Typography color="error">{error}</Typography>
-        </Box>
-      ) : null}
+      <section className="flex min-w-0 flex-1 flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <div className="text-sm font-semibold">
+                {mode === "create" ? "Create Agent" : "Edit Agent"}
+              </div>
+              {mode === "edit" && selectedAgent ? (
+                <div className="rounded bg-slate-900/40 px-2 py-0.5 text-xs text-slate-300">
+                  #{selectedAgent.id}
+                </div>
+              ) : null}
+            </div>
+            <div className="truncate text-xs text-slate-400">
+              Saves code to <code>agents/&lt;id&gt;/agent.js</code> and writes
+              results into <code>&lt;schema&gt;.data</code>
+            </div>
+          </div>
 
-      <Box
-        sx={{
-          mt: 2,
-          border: "1px solid #e5e7eb",
-          borderRadius: 1,
-          overflow: "hidden",
-        }}
-      >
-        <Table size="small">
-          <TableHead>
-            <TableRow>
-              <TableCell>ID</TableCell>
-              <TableCell>Agent Name</TableCell>
-              <TableCell>Schema</TableCell>
-              <TableCell>Updated</TableCell>
-              <TableCell align="right">Actions</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {agents.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={5}>
-                  <Typography variant="body2" sx={{ opacity: 0.7 }}>
-                    No agents yet.
-                  </Typography>
-                </TableCell>
-              </TableRow>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-900/40 px-3 py-1.5 text-xs hover:bg-slate-900/70 disabled:opacity-60"
+              onClick={onSave}
+              disabled={busy}
+            >
+              {busy ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Save size={14} />
+              )}
+              Save
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-2 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold hover:bg-emerald-500 disabled:opacity-60"
+              onClick={onRun}
+              disabled={busy || mode !== "edit" || !selectedAgentId}
+              title={mode !== "edit" ? "Save + select an agent first" : "Run"}
+            >
+              {busy ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <Play size={14} />
+              )}
+              Run
+            </button>
+          </div>
+        </div>
+
+        {notice ? (
+          <div
+            className={[
+              "mx-4 mt-3 flex items-start gap-2 rounded-md border px-3 py-2 text-sm",
+              notice.kind === "error"
+                ? "border-red-900/50 bg-red-950/40 text-red-100"
+                : "border-emerald-900/50 bg-emerald-950/40 text-emerald-100",
+            ].join(" ")}
+          >
+            {notice.kind === "error" ? (
+              <CircleAlert size={16} className="mt-0.5 shrink-0" />
             ) : (
-              agents.map((agent) => (
-                <TableRow key={agent.id}>
-                  <TableCell>{agent.id}</TableCell>
-                  <TableCell>{agent.agentName}</TableCell>
-                  <TableCell>
-                    <code>{agent.schemaName}</code>
-                  </TableCell>
-                  <TableCell>
-                    {new Date(agent.updatedAt).toLocaleString()}
-                  </TableCell>
-                  <TableCell align="right">
-                    {/* <Stack direction="row" justifyContent="flex-end" gap={1}> */}
-                    <Stack direction="row">
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        onClick={() => openEdit(agent.id)}
-                        disabled={busy}
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="contained"
-                        onClick={() => openRun(agent.id)}
-                        disabled={busy}
-                      >
-                        Run
-                      </Button>
-                    </Stack>
-                  </TableCell>
-                </TableRow>
-              ))
+              <Check size={16} className="mt-0.5 shrink-0" />
             )}
-          </TableBody>
-        </Table>
-      </Box>
-
-      <Dialog
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        maxWidth="md"
-        fullWidth
-      >
-        <DialogTitle>New Agent</DialogTitle>
-        <DialogContent>
-          {/* <Stack gap={2} sx={{ mt: 1 }}> */}
-          <Stack sx={{ mt: 1 }}>
-            <TextField
-              label="Agent Name"
-              value={createAgentName}
-              onChange={(e) => setCreateAgentName(e.target.value)}
-              fullWidth
-              autoFocus
-            />
-            <TextField
-              label="Schema Name"
-              helperText="Letters/numbers/underscore; start with letter/underscore."
-              value={createSchemaName}
-              onChange={(e) => setCreateSchemaName(e.target.value)}
-              fullWidth
-            />
-            <Box
-              sx={{
-                height: 320,
-                border: "1px solid #374151",
-                borderRadius: 1,
-                overflow: "hidden",
-              }}
+            <div className="min-w-0 flex-1">{notice.message}</div>
+            <button
+              type="button"
+              className="text-xs opacity-80 hover:opacity-100"
+              onClick={() => setNotice(null)}
             >
+              Dismiss
+            </button>
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-3 px-4 py-4">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold text-slate-300">
+                Agent Name
+              </span>
+              <input
+                className="h-10 rounded-md border border-slate-700 bg-slate-950/40 px-3 text-sm outline-none focus:border-indigo-500"
+                value={agentName}
+                onChange={(e) => setAgentName(e.target.value)}
+                placeholder="My crawler"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs font-semibold text-slate-300">
+                Schema Name
+              </span>
+              <input
+                className={[
+                  "h-10 rounded-md border bg-slate-950/40 px-3 text-sm outline-none",
+                  mode === "edit"
+                    ? "cursor-not-allowed border-slate-800 text-slate-400"
+                    : "border-slate-700 focus:border-indigo-500",
+                ].join(" ")}
+                value={schemaName}
+                onChange={(e) => setSchemaName(e.target.value)}
+                placeholder="agent_schema_1"
+                disabled={mode === "edit"}
+              />
+              <span className="text-[11px] text-slate-500">
+                Allowed: letters/numbers/underscore; start with letter/underscore.
+              </span>
+            </label>
+          </div>
+
+          <div className="rounded-md border border-slate-800 bg-[#0a0f1f]">
+            <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+              <div className="text-xs font-semibold text-slate-300">
+                Code ({mode === "create" ? "new file" : "agent.js"})
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Export:{" "}
+                <code>module.exports = async ({`{ url }`}) =&gt; ...</code>
+              </div>
+            </div>
+            <div className="h-[420px] overflow-hidden">
               <Editor
-                height="320px"
+                height="420px"
                 language="javascript"
                 theme="vs-dark"
-                value={createCode}
-                onChange={(v) => setCreateCode(v ?? "")}
-                options={{ fontSize: 13, minimap: { enabled: false } }}
+                value={code}
+                onChange={(v) => setCode(v ?? "")}
+                options={{
+                  fontSize: 13,
+                  minimap: { enabled: false },
+                  scrollBeyondLastLine: false,
+                }}
               />
-            </Box>
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCreateOpen(false)} color="inherit">
-            Cancel
-          </Button>
-          <Button variant="contained" onClick={onCreate} disabled={busy}>
-            Save
-          </Button>
-        </DialogActions>
-      </Dialog>
+            </div>
+          </div>
 
-      <Dialog
-        open={editOpen}
-        onClose={() => setEditOpen(false)}
-        maxWidth="md"
-        fullWidth
-      >
-        <DialogTitle>Edit Agent {editId ? `#${editId}` : ""}</DialogTitle>
-        <DialogContent>
-          {/* <Stack gap={2} sx={{ mt: 1 }}> */}
-          <Stack sx={{ mt: 1 }}>
-            <TextField
-              label="Agent Name"
-              value={editAgentName}
-              onChange={(e) => setEditAgentName(e.target.value)}
-              fullWidth
-              autoFocus
-            />
-            <Typography variant="body2" sx={{ opacity: 0.8 }}>
-              Schema:{" "}
-              <code>{editId ? agentsById.get(editId)?.schemaName : ""}</code>
-            </Typography>
-            <Box
-              sx={{
-                height: 320,
-                border: "1px solid #374151",
-                borderRadius: 1,
-                overflow: "hidden",
-              }}
-            >
-              <Editor
-                height="320px"
-                language="javascript"
-                theme="vs-dark"
-                value={editCode}
-                onChange={(v) => setEditCode(v ?? "")}
-                options={{ fontSize: 13, minimap: { enabled: false } }}
-              />
-            </Box>
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setEditOpen(false)} color="inherit">
-            Cancel
-          </Button>
-          <Button variant="contained" onClick={onSaveEdit} disabled={busy}>
-            Save
-          </Button>
-        </DialogActions>
-      </Dialog>
+          <div className="rounded-md border border-slate-800 bg-[#0a0f1f]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
+              <div className="text-xs font-semibold text-slate-300">Run</div>
+              <div className="text-[11px] text-slate-500">
+                Inserts into{" "}
+                <code>
+                  {selectedAgent
+                    ? `${selectedAgent.schemaName}.data`
+                    : "<schema>.data"}
+                </code>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2 p-3">
+              <div className="flex flex-col gap-2 md:flex-row">
+                <input
+                  className="h-10 flex-1 rounded-md border border-slate-700 bg-slate-950/40 px-3 text-sm outline-none focus:border-emerald-500"
+                  value={runUrl}
+                  onChange={(e) => setRunUrl(e.target.value)}
+                  placeholder="https://example.com"
+                />
+                <button
+                  type="button"
+                  className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-emerald-600 px-4 text-sm font-semibold hover:bg-emerald-500 disabled:opacity-60"
+                  onClick={onRun}
+                  disabled={busy || mode !== "edit" || !selectedAgentId}
+                >
+                  {busy ? (
+                    <Loader2 size={16} className="animate-spin" />
+                  ) : (
+                    <Play size={16} />
+                  )}
+                  Run agent
+                </button>
+              </div>
 
-      <Dialog
-        open={runOpen}
-        onClose={() => setRunOpen(false)}
-        maxWidth="md"
-        fullWidth
-      >
-        <DialogTitle>Run Agent {runId ? `#${runId}` : ""}</DialogTitle>
-        <DialogContent>
-          {/* <Stack gap={2} sx={{ mt: 1 }}> */}
-          <Stack sx={{ mt: 1 }}>
-            <Typography variant="body2" sx={{ opacity: 0.8 }}>
-              Agent:{" "}
-              <strong>{runId ? agentsById.get(runId)?.agentName : ""}</strong> (
-              <code>{runId ? agentsById.get(runId)?.schemaName : ""}</code>)
-            </Typography>
-            <TextField
-              label="URL"
-              value={runUrl}
-              onChange={(e) => setRunUrl(e.target.value)}
-              fullWidth
-            />
-            <Box
-              sx={{
-                border: "1px solid #e5e7eb",
-                borderRadius: 1,
-                p: 1.5,
-                background: "#0b1020",
-                color: "#e5e7eb",
-                fontFamily:
-                  "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
-                fontSize: 12,
-                minHeight: 140,
-                whiteSpace: "pre-wrap",
-                overflowX: "auto",
-              }}
-            >
-              {runOutput || "Run output will appear here."}
-            </Box>
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setRunOpen(false)} color="inherit">
-            Close
-          </Button>
-          <Button variant="contained" onClick={onRun} disabled={busy}>
-            Run
-          </Button>
-        </DialogActions>
-      </Dialog>
-    </Box>
+              <div className="rounded-md border border-slate-800 bg-[#070b16] p-3">
+                <div className="mb-2 text-xs font-semibold text-slate-300">
+                  Output
+                </div>
+                <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap break-words text-xs text-slate-200">
+                  {runOutput || "Run output will appear here."}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }
+

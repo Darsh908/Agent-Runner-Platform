@@ -28,21 +28,21 @@ export default function RootLayout({
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">
-        <header className="flex items-center justify-between border-b border-gray-200 px-4 py-2">
-          <Link href="/" className="font-semibold">
+      <body className="min-h-full flex flex-col bg-[#0b1020] text-slate-100">
+        <header className="flex items-center justify-between border-b border-slate-800 bg-[#070b16] px-4 py-2">
+          <Link href="/" className="font-semibold text-slate-100">
             Web Runner POC
           </Link>
-          <nav className="flex items-center gap-3 text-sm">
-            <Link href="/" className="hover:underline">
+          <nav className="flex items-center gap-3 text-sm text-slate-200">
+            <Link href="/" className="hover:text-white">
               IDE
             </Link>
-            <Link href="/agents" className="hover:underline">
+            <Link href="/agents" className="hover:text-white">
               Agents
             </Link>
           </nav>
         </header>
-        <main className="flex-1">{children}</main>
+        <main className="flex-1 min-h-0">{children}</main>
       </body>
     </html>
   );
