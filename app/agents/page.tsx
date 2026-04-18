@@ -57,6 +57,11 @@ export default function AgentsPage() {
 
   const [runUrl, setRunUrl] = useState("https://example.com");
   const [runOutput, setRunOutput] = useState<string>("");
+  const [allowNetwork, setAllowNetwork] = useState(true);
+  const [activeJobId, setActiveJobId] = useState<number | null>(null);
+  const [jobStatus, setJobStatus] = useState<
+    "idle" | "queued" | "running" | "succeeded" | "failed"
+  >("idle");
 
   const agentsById = useMemo(() => {
     return new Map(agents.map((a) => [a.id, a]));
@@ -109,6 +114,8 @@ export default function AgentsPage() {
       setSchemaName(json?.agent?.schemaName ?? "");
       setCode(json?.code ?? "");
       setRunOutput("");
+      setActiveJobId(null);
+      setJobStatus("idle");
     } finally {
       setBusy(false);
     }
@@ -121,6 +128,8 @@ export default function AgentsPage() {
     setSchemaName("");
     setCode(DEFAULT_CODE);
     setRunOutput("");
+    setActiveJobId(null);
+    setJobStatus("idle");
     setNotice(null);
   }
 
@@ -151,6 +160,8 @@ export default function AgentsPage() {
         } else {
           await refresh();
         }
+        setActiveJobId(null);
+        setJobStatus("idle");
         return;
       }
 
@@ -171,6 +182,8 @@ export default function AgentsPage() {
       }
       setNotice({ kind: "success", message: "Saved." });
       await refresh(selectedAgentId);
+      setActiveJobId(null);
+      setJobStatus("idle");
     } finally {
       setBusy(false);
     }
@@ -183,23 +196,64 @@ export default function AgentsPage() {
     }
     setBusy(true);
     setNotice(null);
+    setJobStatus("queued");
+    setActiveJobId(null);
     try {
       const res = await fetch(`/api/agents/${selectedAgentId}/run`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url: runUrl }),
+        body: JSON.stringify({ url: runUrl, allowNetwork }),
       });
       const json = await readJson(res);
       if (!res.ok) {
         setNotice({ kind: "error", message: json?.error ?? "Run failed." });
+        setJobStatus("failed");
         return;
       }
-      setRunOutput(JSON.stringify(json, null, 2));
-      setNotice({ kind: "success", message: "Run complete (rows inserted)." });
+      const jobId = json?.job?.id as number | undefined;
+      if (!jobId) {
+        setNotice({ kind: "error", message: "Run enqueued, but missing job id." });
+        setJobStatus("failed");
+        return;
+      }
+      setActiveJobId(jobId);
+      setRunOutput(JSON.stringify({ queued: true, jobId }, null, 2));
+      setNotice({ kind: "success", message: `Job queued (#${jobId}).` });
     } finally {
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (!activeJobId) return;
+    let cancelled = false;
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/jobs/${activeJobId}`, { cache: "no-store" });
+        const json = await readJson(res);
+        if (!res.ok) return;
+        const status = json?.job?.status as
+          | "queued"
+          | "running"
+          | "succeeded"
+          | "failed"
+          | undefined;
+        if (!status) return;
+        if (cancelled) return;
+        setJobStatus(status);
+        if (status === "succeeded" || status === "failed") {
+          setRunOutput(JSON.stringify(json?.job, null, 2));
+          clearInterval(interval);
+        }
+      } catch {
+        // ignore poll errors
+      }
+    }, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [activeJobId]);
 
   return (
     <div className="flex h-full w-full bg-[#0b1020] text-slate-100">
@@ -437,6 +491,15 @@ export default function AgentsPage() {
               </div>
             </div>
             <div className="flex flex-col gap-2 p-3">
+              <label className="flex items-center gap-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 accent-emerald-500"
+                  checked={allowNetwork}
+                  onChange={(e) => setAllowNetwork(e.target.checked)}
+                />
+                Allow outbound network (agent can <code>fetch</code> websites)
+              </label>
               <div className="flex flex-col gap-2 md:flex-row">
                 <input
                   className="h-10 flex-1 rounded-md border border-slate-700 bg-slate-950/40 px-3 text-sm outline-none focus:border-emerald-500"
@@ -460,8 +523,15 @@ export default function AgentsPage() {
               </div>
 
               <div className="rounded-md border border-slate-800 bg-[#070b16] p-3">
-                <div className="mb-2 text-xs font-semibold text-slate-300">
-                  Output
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-300">Output</div>
+                  <div className="text-[11px] text-slate-500">
+                    {jobStatus === "idle"
+                      ? "idle"
+                      : activeJobId
+                        ? `${jobStatus} (#${activeJobId})`
+                        : jobStatus}
+                  </div>
                 </div>
                 <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap break-words text-xs text-slate-200">
                   {runOutput || "Run output will appear here."}

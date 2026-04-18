@@ -1,6 +1,5 @@
-import { ensureAgentSchema, getAgent, insertAgentData } from "@/lib/agents";
-import { getAgentEntryPath } from "@/lib/agentFs";
-import { runAgentFile } from "@/lib/agentRunner";
+import { getAgent } from "@/lib/agents";
+import { enqueueAgentRunJob } from "@/lib/jobs";
 
 export const runtime = "nodejs";
 
@@ -45,13 +44,13 @@ export async function POST(
   const agent = await getAgent(id);
   if (!agent) return jsonError("Agent not found.", 404);
 
-  await ensureAgentSchema(agent.schemaName);
-
-  const agentFile = getAgentEntryPath(agent.id, agent.entryFile);
   try {
-    const { results } = await runAgentFile({ agentFile, urls });
-    const inserted = await insertAgentData(agent.schemaName, results);
-    return Response.json({ inserted, results }, { status: 200 });
+    const allowNetwork =
+      body && typeof body === "object" && typeof (body as any).allowNetwork === "boolean"
+        ? (body as any).allowNetwork
+        : true;
+    const job = await enqueueAgentRunJob({ agentId: agent.id, urls, allowNetwork });
+    return Response.json({ job }, { status: 202 });
   } catch (error: any) {
     return jsonError(error?.message ?? "Agent run failed.", 500);
   }

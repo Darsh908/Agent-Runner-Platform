@@ -19,6 +19,20 @@ The app will auto-create `public.agents` on first API call, but you can create i
 psql "$DATABASE_URL" -f db/schema.sql
 ```
 
+### 3) Build the agent runner image + start the worker
+
+Build the sandbox image once:
+
+```bash
+npm run docker:agent-runner:build
+```
+
+Run the worker (in a separate terminal):
+
+```bash
+npm run worker:agents
+```
+
 First, run the development server:
 
 ```bash

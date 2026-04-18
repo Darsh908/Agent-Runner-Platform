@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "worker:agents": "node worker/agent-worker.cjs",
+    "docker:agent-runner:build": "docker build -t web-ide-agent-runner:latest -f docker/agent-runner/Dockerfile ."
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

@@ -13,6 +13,8 @@ async function main() {
   if (!agentFile) throw new Error("Missing agent file path argument.");
 
   const raw = await readStdin();
+  // Debug log to see what is actually read from stdin
+  console.error("agent-runner.cjs received stdin:", raw);
   const parsed = raw ? JSON.parse(raw) : {};
   const urls = parsed?.urls;
   if (!Array.isArray(urls) || urls.some((u) => typeof u !== "string")) {
@@ -25,10 +27,10 @@ async function main() {
     typeof mod === "function"
       ? mod
       : typeof mod?.run === "function"
-        ? mod.run
-        : typeof mod?.default === "function"
-          ? mod.default
-          : null;
+      ? mod.run
+      : typeof mod?.default === "function"
+      ? mod.default
+      : null;
 
   if (typeof fn !== "function") {
     throw new Error(
@@ -51,8 +53,8 @@ async function main() {
 }
 
 main().catch((err) => {
-  const msg = err && typeof err === "object" && "stack" in err ? err.stack : String(err);
+  const msg =
+    err && typeof err === "object" && "stack" in err ? err.stack : String(err);
   process.stderr.write(`${msg}\n`);
   process.exit(1);
 });
-
