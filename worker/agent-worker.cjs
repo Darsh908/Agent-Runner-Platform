@@ -101,14 +101,14 @@ async function markSucceeded(pool, jobId, output) {
   );
 }
 
-async function markFailed(pool, jobId, errorMessage) {
+async function markFailed(pool, jobId, errorMessage, output) {
   await pool.query(
     `
       UPDATE public.agent_run_jobs
-      SET status = 'failed', finished_at = now(), error = $2
+      SET status = 'failed', finished_at = now(), error = $2, output = $3::jsonb
       WHERE id = $1
     `,
-    [jobId, String(errorMessage ?? "Unknown error")]
+    [jobId, String(errorMessage ?? "Unknown error"), JSON.stringify(output ?? null)]
   );
 }
 
@@ -396,6 +396,8 @@ spec:
           env:
             - name: NODE_ENV
               value: "production"
+            - name: NODE_OPTIONS
+              value: "--dns-result-order=ipv4first"
             - name: AGENT_URLS
               value: ${yamlSingleQuote(urlsJson)}
           resources:
@@ -479,6 +481,39 @@ async function insertResults(pool, schemaName, results) {
   return results.length;
 }
 
+function findResultErrors(results) {
+  if (!Array.isArray(results)) return [];
+  const errors = [];
+
+  for (const r of results) {
+    const url = r && typeof r === "object" && typeof r.url === "string" ? r.url : null;
+    const data = r && typeof r === "object" ? r.data : null;
+
+    // agent-runner wraps thrown errors as { data: { error: {...} } }
+    const embeddedError =
+      data &&
+      typeof data === "object" &&
+      "error" in data &&
+      data.error &&
+      typeof data.error === "object"
+        ? data.error
+        : null;
+
+    const message =
+      embeddedError && typeof embeddedError.message === "string"
+        ? embeddedError.message
+        : embeddedError
+          ? JSON.stringify(embeddedError)
+          : null;
+
+    if (embeddedError) {
+      errors.push({ url, message });
+    }
+  }
+
+  return errors;
+}
+
 async function processJob(pool, job, options) {
   const jobId = job.id;
   try {
@@ -533,15 +568,31 @@ async function processJob(pool, job, options) {
     });
 
     const results = output?.results ?? [];
-    const inserted = await insertResults(pool, agent.schema_name, results);
+    const resultErrors = findResultErrors(results);
 
-    await markSucceeded(pool, jobId, { inserted, results });
-    console.log(`Job ${jobId} succeeded (inserted ${inserted}).`);
+    if (resultErrors.length > 0) {
+      const summary = resultErrors
+        .slice(0, 3)
+        .map((e) => `${e.url ?? "(unknown url)"}: ${e.message ?? "error"}`)
+        .join(" | ");
+
+      await markFailed(
+        pool,
+        jobId,
+        `Agent reported ${resultErrors.length} error(s). ${summary}`,
+        { inserted: 0, results }
+      );
+      console.log(`Job ${jobId} failed (agent errors=${resultErrors.length}).`);
+    } else {
+      const inserted = await insertResults(pool, agent.schema_name, results);
+      await markSucceeded(pool, jobId, { inserted, results });
+      console.log(`Job ${jobId} succeeded (inserted ${inserted}).`);
+    }
 
     await kubectlDelete("job", k8sJobName, options.k8sNamespace);
     await kubectlDelete("configmap", k8sConfigMapName, options.k8sNamespace);
   } catch (err) {
-    await markFailed(pool, jobId, err?.message ?? String(err));
+    await markFailed(pool, jobId, err?.message ?? String(err), null);
     console.error(`Job ${jobId} failed:`, err?.message ?? err);
 
     try {
