@@ -6,6 +6,7 @@ import Link from "next/link";
 import {
   Check,
   CircleAlert,
+  Copy,
   Loader2,
   Play,
   Plus,
@@ -64,6 +65,7 @@ export default function AgentsPage() {
   const [jobStatus, setJobStatus] = useState<
     "idle" | "queued" | "running" | "succeeded" | "failed"
   >("idle");
+  const [copiedOutput, setCopiedOutput] = useState(false);
 
   const agentsById = useMemo(() => {
     return new Map(agents.map((a) => [a.id, a]));
@@ -224,6 +226,7 @@ export default function AgentsPage() {
       setActiveJobId(jobId);
       setRunOutput(JSON.stringify({ queued: true, jobId }, null, 2));
       setNotice({ kind: "success", message: `Job queued (#${jobId}).` });
+      setCopiedOutput(false);
     } finally {
       setBusy(false);
     }
@@ -248,6 +251,7 @@ export default function AgentsPage() {
         setJobStatus(status);
         if (status === "succeeded" || status === "failed") {
           setRunOutput(JSON.stringify(json?.job, null, 2));
+          setCopiedOutput(false);
           clearInterval(interval);
         }
       } catch {
@@ -552,6 +556,34 @@ export default function AgentsPage() {
                         ? `${jobStatus} (#${activeJobId})`
                         : jobStatus}
                   </div>
+                </div>
+                <div className="mb-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-950/40 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-900/60 disabled:opacity-60"
+                    onClick={async () => {
+                      if (!runOutput) return;
+                      try {
+                        await navigator.clipboard.writeText(runOutput);
+                      } catch {
+                        const el = document.createElement("textarea");
+                        el.value = runOutput;
+                        el.style.position = "fixed";
+                        el.style.left = "-9999px";
+                        document.body.appendChild(el);
+                        el.select();
+                        document.execCommand("copy");
+                        document.body.removeChild(el);
+                      }
+                      setCopiedOutput(true);
+                      window.setTimeout(() => setCopiedOutput(false), 1200);
+                    }}
+                    disabled={!runOutput}
+                    title="Copy JSON"
+                  >
+                    <Copy size={14} />
+                    {copiedOutput ? "Copied" : "Copy"}
+                  </button>
                 </div>
                 <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap break-words text-xs text-slate-200">
                   {runOutput || "Run output will appear here."}

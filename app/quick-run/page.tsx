@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, Loader2, Play, RefreshCw } from "lucide-react";
+import { Check, Copy, Loader2, Play, RefreshCw } from "lucide-react";
 
 type Agent = {
   id: number;
@@ -63,6 +63,7 @@ export default function QuickRunPage() {
 
   const [allowNetwork, setAllowNetwork] = useState(true);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [copiedJobId, setCopiedJobId] = useState<number | null>(null);
 
   const pollTimer = useRef<number | null>(null);
 
@@ -309,9 +310,39 @@ export default function QuickRunPage() {
 
                 {job?.output ? (
                   <details className="mt-3 rounded border border-slate-800 bg-slate-950/30 p-2">
-                    <summary className="cursor-pointer text-xs text-slate-300">
-                      Result (latest job output)
+                    <summary className="cursor-pointer select-none text-xs text-slate-300">
+                      <span>Result (latest job output)</span>
                     </summary>
+                    <div className="mt-2 flex items-center justify-end">
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-2 rounded-md border border-slate-700 bg-slate-950/40 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-900/60 disabled:opacity-60"
+                        onClick={async (e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const text = JSON.stringify(job.output, null, 2);
+                          try {
+                            await navigator.clipboard.writeText(text);
+                          } catch {
+                            const el = document.createElement("textarea");
+                            el.value = text;
+                            el.style.position = "fixed";
+                            el.style.left = "-9999px";
+                            document.body.appendChild(el);
+                            el.select();
+                            document.execCommand("copy");
+                            document.body.removeChild(el);
+                          }
+                          setCopiedJobId(job.id);
+                          window.setTimeout(() => setCopiedJobId(null), 1200);
+                        }}
+                        disabled={!job.output}
+                        title="Copy JSON"
+                      >
+                        <Copy size={14} />
+                        {copiedJobId === job.id ? "Copied" : "Copy"}
+                      </button>
+                    </div>
                     <pre className="mt-2 max-h-[220px] overflow-auto whitespace-pre-wrap break-words text-xs text-slate-200">
                       {JSON.stringify(job.output, null, 2)}
                     </pre>
@@ -325,4 +356,3 @@ export default function QuickRunPage() {
     </div>
   );
 }
-
