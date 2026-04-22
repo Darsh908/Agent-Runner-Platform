@@ -46,14 +46,39 @@ async function main() {
     );
   }
 
+  function serializeError(err) {
+    const e = err && typeof err === "object" ? err : { message: String(err) };
+    const cause = e.cause && typeof e.cause === "object" ? e.cause : null;
+
+    return {
+      name: typeof e.name === "string" ? e.name : null,
+      message: typeof e.message === "string" ? e.message : String(err),
+      code: typeof e.code === "string" ? e.code : null,
+      errno: typeof e.errno === "number" ? e.errno : null,
+      syscall: typeof e.syscall === "string" ? e.syscall : null,
+      hostname: typeof e.hostname === "string" ? e.hostname : null,
+      cause: cause
+        ? {
+            name: typeof cause.name === "string" ? cause.name : null,
+            message: typeof cause.message === "string" ? cause.message : null,
+            code: typeof cause.code === "string" ? cause.code : null,
+          }
+        : null,
+    };
+  }
+
   const results = [];
   for (const url of urls) {
-    // eslint-disable-next-line no-await-in-loop
-    const out = await fn({ url });
-    if (out && typeof out === "object" && "url" in out && "data" in out) {
-      results.push(out);
-    } else {
-      results.push({ url, data: out });
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const out = await fn({ url });
+      if (out && typeof out === "object" && "url" in out && "data" in out) {
+        results.push(out);
+      } else {
+        results.push({ url, data: out });
+      }
+    } catch (err) {
+      results.push({ url, data: { error: serializeError(err) } });
     }
   }
 

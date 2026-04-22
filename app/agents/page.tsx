@@ -20,6 +20,7 @@ type Agent = {
   agentName: string;
   schemaName: string;
   entryFile: string;
+  defaultUrl: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -53,6 +54,7 @@ export default function AgentsPage() {
 
   const [agentName, setAgentName] = useState("");
   const [schemaName, setSchemaName] = useState("");
+  const [defaultUrl, setDefaultUrl] = useState("");
   const [code, setCode] = useState(DEFAULT_CODE);
 
   const [runUrl, setRunUrl] = useState("https://example.com");
@@ -112,6 +114,7 @@ export default function AgentsPage() {
       setMode("edit");
       setAgentName(json?.agent?.agentName ?? "");
       setSchemaName(json?.agent?.schemaName ?? "");
+      setDefaultUrl(json?.agent?.defaultUrl ?? "");
       setCode(json?.code ?? "");
       setRunOutput("");
       setActiveJobId(null);
@@ -126,6 +129,7 @@ export default function AgentsPage() {
     setSelectedAgentId(null);
     setAgentName("");
     setSchemaName("");
+    setDefaultUrl("");
     setCode(DEFAULT_CODE);
     setRunOutput("");
     setActiveJobId(null);
@@ -144,6 +148,7 @@ export default function AgentsPage() {
           body: JSON.stringify({
             agentName,
             schemaName,
+            defaultUrl: defaultUrl.trim() || null,
             code,
           }),
         });
@@ -173,7 +178,7 @@ export default function AgentsPage() {
       const res = await fetch(`/api/agents/${selectedAgentId}`, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ agentName, code }),
+        body: JSON.stringify({ agentName, defaultUrl: defaultUrl.trim() || null, code }),
       });
       const json = await readJson(res);
       if (!res.ok) {
@@ -448,6 +453,21 @@ export default function AgentsPage() {
               />
               <span className="text-[11px] text-slate-500">
                 Allowed: letters/numbers/underscore; start with letter/underscore.
+              </span>
+            </label>
+
+            <label className="flex flex-col gap-1 md:col-span-2">
+              <span className="text-xs font-semibold text-slate-300">
+                Default URL (used by Quick Run)
+              </span>
+              <input
+                className="h-10 rounded-md border border-slate-700 bg-slate-950/40 px-3 text-sm outline-none focus:border-indigo-500"
+                value={defaultUrl}
+                onChange={(e) => setDefaultUrl(e.target.value)}
+                placeholder="https://example.com/sitemap.xml"
+              />
+              <span className="text-[11px] text-slate-500">
+                Quick Run enqueues runs with no input, so this URL is required there.
               </span>
             </label>
           </div>

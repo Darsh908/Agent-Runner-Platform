@@ -92,3 +92,14 @@ export async function getJob(id: number): Promise<AgentRunJob | null> {
   return rows[0] ? toJob(rows[0]) : null;
 }
 
+export async function listLatestJobsByAgent(): Promise<AgentRunJob[]> {
+  await ensureJobsTable();
+  const { rows } = await dbQuery<AgentRunJobRow>(
+    `
+      SELECT DISTINCT ON (agent_id) *
+      FROM public.agent_run_jobs
+      ORDER BY agent_id, id DESC
+    `
+  );
+  return rows.map(toJob);
+}

@@ -32,10 +32,12 @@ async function ensureTables(pool) {
       agent_name TEXT NOT NULL,
       schema_name TEXT NOT NULL UNIQUE,
       entry_file TEXT NOT NULL DEFAULT 'agent.js',
+      default_url TEXT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
   `);
+  await pool.query(`ALTER TABLE public.agents ADD COLUMN IF NOT EXISTS default_url TEXT NULL;`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.agent_run_jobs (
       id BIGSERIAL PRIMARY KEY,
@@ -558,24 +560,41 @@ async function main() {
   const k8sNamespace = process.env.K8S_NAMESPACE || "default";
   const pollMs = Number(process.env.AGENT_WORKER_POLL_MS || "1000");
   const timeoutMs = Number(process.env.AGENT_RUN_TIMEOUT_MS || "30000");
+  const concurrency = Math.max(
+    1,
+    Number(process.env.AGENT_WORKER_CONCURRENCY || "2")
+  );
 
   const pool = getPool();
   await ensureTables(pool);
 
   console.log(
-    `Agent worker started (k8s). namespace=${k8sNamespace} image=${runnerImage} pollMs=${pollMs} timeoutMs=${timeoutMs}`
+    `Agent worker started (k8s). namespace=${k8sNamespace} image=${runnerImage} pollMs=${pollMs} timeoutMs=${timeoutMs} concurrency=${concurrency}`
   );
+
+  const running = new Set();
 
   // eslint-disable-next-line no-constant-condition
   while (true) {
-    const job = await claimNextJob(pool);
-    if (!job) {
+    while (running.size < concurrency) {
+      // eslint-disable-next-line no-await-in-loop
+      const job = await claimNextJob(pool);
+      if (!job) break;
+
+      const p = processJob(pool, job, { runnerImage, k8sNamespace, timeoutMs })
+        .catch(() => {})
+        .finally(() => running.delete(p));
+      running.add(p);
+    }
+
+    if (running.size === 0) {
       // eslint-disable-next-line no-await-in-loop
       await new Promise((r) => setTimeout(r, pollMs));
       continue;
     }
+
     // eslint-disable-next-line no-await-in-loop
-    await processJob(pool, job, { runnerImage, k8sNamespace, timeoutMs });
+    await Promise.race(running);
   }
 }
 

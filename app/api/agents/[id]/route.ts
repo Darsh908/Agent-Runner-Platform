@@ -1,4 +1,4 @@
-import { getAgent, updateAgent } from "@/lib/agents";
+import { getAgent, setAgentDefaultUrl, updateAgent } from "@/lib/agents";
 import { readAgentCode, writeAgentCode } from "@/lib/agentFs";
 
 export const runtime = "nodejs";
@@ -53,21 +53,34 @@ export async function PUT(
 
   const agentNameRaw = (body as any).agentName;
   const codeRaw = (body as any).code;
+  const defaultUrlRaw = (body as any).defaultUrl;
   if (
     (agentNameRaw !== undefined && typeof agentNameRaw !== "string") ||
-    (codeRaw !== undefined && typeof codeRaw !== "string")
+    (codeRaw !== undefined && typeof codeRaw !== "string") ||
+    (defaultUrlRaw !== undefined &&
+      defaultUrlRaw !== null &&
+      typeof defaultUrlRaw !== "string")
   ) {
-    return jsonError("Expected optional { agentName?, code? }.");
+    return jsonError("Expected optional { agentName?, code?, defaultUrl? }.");
   }
 
   const current = await getAgent(id);
   if (!current) return jsonError("Agent not found.", 404);
 
   try {
-    const updated =
-      agentNameRaw !== undefined
-        ? await updateAgent({ id, agentName: agentNameRaw.trim() })
-        : current;
+    let updated = current;
+
+    if (agentNameRaw !== undefined) {
+      updated = await updateAgent({ id, agentName: agentNameRaw.trim() });
+    }
+
+    if (defaultUrlRaw !== undefined) {
+      updated = await setAgentDefaultUrl({
+        id,
+        defaultUrl:
+          typeof defaultUrlRaw === "string" ? defaultUrlRaw.trim() || null : null,
+      });
+    }
 
     if (codeRaw !== undefined) {
       await writeAgentCode({

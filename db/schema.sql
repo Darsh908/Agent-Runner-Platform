@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS public.agents (
   agent_name TEXT NOT NULL,
   schema_name TEXT NOT NULL UNIQUE,
   entry_file TEXT NOT NULL DEFAULT 'agent.js',
+  default_url TEXT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

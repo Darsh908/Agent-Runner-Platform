@@ -23,6 +23,11 @@ psql "$DATABASE_URL" -f db/schema.sql
 
 The worker executes agents inside **Kubernetes Jobs** (Docker Desktop Kubernetes) and writes results into Postgres.
 
+Environment variables:
+
+- See `.env.example` for the full list.
+- `DATABASE_URL` is required for both the Next.js app and the worker.
+
 Prereqs:
 
 - Enable Kubernetes in Docker Desktop.

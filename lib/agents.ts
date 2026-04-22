@@ -6,6 +6,7 @@ export type Agent = {
   agentName: string;
   schemaName: string;
   entryFile: string;
+  defaultUrl: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -15,6 +16,7 @@ type AgentRow = {
   agent_name: string;
   schema_name: string;
   entry_file: string;
+  default_url: string | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -26,10 +28,12 @@ export async function ensureCoreTables(): Promise<void> {
       agent_name TEXT NOT NULL,
       schema_name TEXT NOT NULL UNIQUE,
       entry_file TEXT NOT NULL DEFAULT 'agent.js',
+      default_url TEXT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
   `);
+  await dbQuery(`ALTER TABLE public.agents ADD COLUMN IF NOT EXISTS default_url TEXT NULL;`);
 }
 
 function toAgent(row: AgentRow): Agent {
@@ -38,6 +42,7 @@ function toAgent(row: AgentRow): Agent {
     agentName: row.agent_name,
     schemaName: row.schema_name,
     entryFile: row.entry_file,
+    defaultUrl: row.default_url,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -64,6 +69,7 @@ export async function createAgent(input: {
   agentName: string;
   schemaName: string;
   entryFile?: string;
+  defaultUrl?: string | null;
 }): Promise<Agent> {
   await ensureCoreTables();
   assertSafeIdentifier("schema name", input.schemaName);
@@ -71,11 +77,11 @@ export async function createAgent(input: {
   const entryFile = input.entryFile ?? "agent.js";
   const { rows } = await dbQuery<AgentRow>(
     `
-      INSERT INTO public.agents (agent_name, schema_name, entry_file)
-      VALUES ($1, $2, $3)
+      INSERT INTO public.agents (agent_name, schema_name, entry_file, default_url)
+      VALUES ($1, $2, $3, $4)
       RETURNING *
     `,
-    [input.agentName, input.schemaName, entryFile]
+    [input.agentName, input.schemaName, entryFile, input.defaultUrl ?? null]
   );
   const agent = rows[0];
   if (!agent) throw new Error("Failed to create agent.");
@@ -95,6 +101,25 @@ export async function updateAgent(input: {
       RETURNING *
     `,
     [input.id, input.agentName]
+  );
+  const agent = rows[0];
+  if (!agent) throw new Error("Agent not found.");
+  return toAgent(agent);
+}
+
+export async function setAgentDefaultUrl(input: {
+  id: number;
+  defaultUrl: string | null;
+}): Promise<Agent> {
+  await ensureCoreTables();
+  const { rows } = await dbQuery<AgentRow>(
+    `
+      UPDATE public.agents
+      SET default_url = $2, updated_at = now()
+      WHERE id = $1
+      RETURNING *
+    `,
+    [input.id, input.defaultUrl]
   );
   const agent = rows[0];
   if (!agent) throw new Error("Agent not found.");

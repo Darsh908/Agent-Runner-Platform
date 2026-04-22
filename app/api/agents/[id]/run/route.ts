@@ -21,25 +21,17 @@ export async function POST(
   const id = parseId(idParam);
   if (!id) return jsonError("Invalid agent id.", 400);
 
-  let body: unknown;
+  let body: unknown = {};
   try {
-    body = await req.json();
+    if (req.headers.get("content-type")?.includes("application/json")) {
+      body = await req.json();
+    }
   } catch {
     return jsonError("Invalid JSON body.");
   }
 
   const urlSingle = body && typeof body === "object" ? (body as any).url : undefined;
   const urlsRaw = body && typeof body === "object" ? (body as any).urls : undefined;
-  const urls: string[] =
-    typeof urlSingle === "string"
-      ? [urlSingle]
-      : Array.isArray(urlsRaw)
-        ? urlsRaw
-        : [];
-
-  if (urls.length === 0 || urls.some((u) => typeof u !== "string" || !u.trim())) {
-    return jsonError("Expected { url } or { urls: string[] }.", 400);
-  }
 
   const agent = await getAgent(id);
   if (!agent) return jsonError("Agent not found.", 404);
@@ -49,7 +41,28 @@ export async function POST(
       body && typeof body === "object" && typeof (body as any).allowNetwork === "boolean"
         ? (body as any).allowNetwork
         : true;
-    const job = await enqueueAgentRunJob({ agentId: agent.id, urls, allowNetwork });
+
+    const urls: string[] =
+      typeof urlSingle === "string"
+        ? [urlSingle]
+        : Array.isArray(urlsRaw)
+          ? urlsRaw
+          : agent.defaultUrl
+            ? [agent.defaultUrl]
+            : [];
+
+    if (urls.length === 0 || urls.some((u) => typeof u !== "string" || !u.trim())) {
+      return jsonError(
+        "Missing URL. Provide { url } / { urls } or set the agent Default URL.",
+        400
+      );
+    }
+
+    const job = await enqueueAgentRunJob({
+      agentId: agent.id,
+      urls: urls.map((u) => u.trim()),
+      allowNetwork,
+    });
     return Response.json({ job }, { status: 202 });
   } catch (error: any) {
     return jsonError(error?.message ?? "Agent run failed.", 500);
