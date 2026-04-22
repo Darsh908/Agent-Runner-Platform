@@ -19,19 +19,25 @@ The app will auto-create `public.agents` on first API call, but you can create i
 psql "$DATABASE_URL" -f db/schema.sql
 ```
 
-### 3) Build the agent runner image + start the worker
+### 3) Start Kubernetes worker
 
-Build the sandbox image once:
+The worker executes agents inside **Kubernetes Jobs** (Docker Desktop Kubernetes) and writes results into Postgres.
 
-```bash
-npm run docker:agent-runner:build
-```
+Prereqs:
+
+- Enable Kubernetes in Docker Desktop.
+- Ensure `kubectl` works (try `kubectl get nodes`).
 
 Run the worker (in a separate terminal):
 
 ```bash
 npm run worker:agents
 ```
+
+Notes:
+
+- Default namespace is `default` (override via `K8S_NAMESPACE`).
+- Default runner image is `node:20-bookworm-slim` (override via `AGENT_RUNNER_IMAGE`).
 
 First, run the development server:
 

@@ -13,12 +13,20 @@ async function main() {
   if (!agentFile) throw new Error("Missing agent file path argument.");
 
   const raw = await readStdin();
-  // Debug log to see what is actually read from stdin
-  console.error("agent-runner.cjs received stdin:", raw);
-  const parsed = raw ? JSON.parse(raw) : {};
+  let parsed = {};
+  if (raw && raw.trim().length > 0) {
+    parsed = JSON.parse(raw);
+  } else if (process.env.AGENT_INPUT && process.env.AGENT_INPUT.trim().length > 0) {
+    parsed = JSON.parse(process.env.AGENT_INPUT);
+  } else if (process.env.AGENT_URLS && process.env.AGENT_URLS.trim().length > 0) {
+    parsed = { urls: JSON.parse(process.env.AGENT_URLS) };
+  }
+
   const urls = parsed?.urls;
   if (!Array.isArray(urls) || urls.some((u) => typeof u !== "string")) {
-    throw new Error('Expected stdin JSON like { "urls": ["https://..."] }.');
+    throw new Error(
+      'Expected input like { "urls": ["https://..."] } via stdin, AGENT_INPUT, or AGENT_URLS.'
+    );
   }
 
   // eslint-disable-next-line @typescript-eslint/no-var-requires

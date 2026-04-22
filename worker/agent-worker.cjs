@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 
 const path = require("node:path");
+const fs = require("node:fs/promises");
 const { spawn } = require("node:child_process");
 const { Pool } = require("pg");
 
@@ -109,58 +110,25 @@ async function markFailed(pool, jobId, errorMessage) {
   );
 }
 
-function runDockerAgent({
-  image,
-  agentFilePath,
-  urls,
-  allowNetwork,
-  timeoutMs,
-}) {
-  const agentDir = path.dirname(agentFilePath);
+function yamlSingleQuote(value) {
+  return `'${String(value).replaceAll("'", "''")}'`;
+}
 
-  // Debug log to check the type and value of urls
-  console.log(
-    "runDockerAgent: typeof urls =",
-    typeof urls,
-    "urls =",
-    urls,
-    "isArray =",
-    Array.isArray(urls)
-  );
+function indentBlock(text, spaces) {
+  const normalized = String(text).replaceAll("\r\n", "\n");
+  const pad = " ".repeat(spaces);
+  return normalized
+    .split("\n")
+    .map((line) => `${pad}${line}`)
+    .join("\n");
+}
+
+function kubectl(args, options = {}) {
+  const namespace = options.namespace;
+  const fullArgs = namespace ? ["-n", namespace, ...args] : args;
 
   return new Promise((resolve, reject) => {
-    const args = [
-      "run",
-      "-i", // <-- Add this line to keep stdin open for the container
-      "--rm",
-      "--read-only",
-      "--cap-drop=ALL",
-      "--security-opt",
-      "no-new-privileges",
-      "--pids-limit",
-      "128",
-      "--cpus",
-      "1",
-      "--memory",
-      "256m",
-      "--tmpfs",
-      "/tmp:rw,noexec,nosuid,size=64m",
-      "-v",
-      `${agentDir}:/workspace:ro`,
-    ];
-
-    if (!allowNetwork) {
-      args.push("--network", "none");
-    }
-
-    args.push(
-      image,
-      "node",
-      "/runner/agent-runner.cjs",
-      `/workspace/${path.basename(agentFilePath)}`
-    );
-
-    const child = spawn("docker", args, {
+    const child = spawn("kubectl", fullArgs, {
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -169,36 +137,320 @@ function runDockerAgent({
     child.stdout.on("data", (d) => stdout.push(Buffer.from(d)));
     child.stderr.on("data", (d) => stderr.push(Buffer.from(d)));
 
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error(`Docker run timed out after ${timeoutMs}ms.`));
-    }, timeoutMs);
-
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-
+    child.on("error", (err) => reject(err));
     child.on("close", (code) => {
-      clearTimeout(timer);
-      const out = Buffer.concat(stdout).toString("utf8").trim();
-      const err = Buffer.concat(stderr).toString("utf8").trim();
-
-      if (code !== 0) {
-        reject(new Error(err || `docker exited with code ${code}`));
-        return;
-      }
-
-      try {
-        resolve(JSON.parse(out));
-      } catch {
-        reject(new Error(err || "Failed to parse docker output as JSON."));
-      }
+      resolve({
+        code,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8"),
+      });
     });
 
-    child.stdin.write(JSON.stringify({ urls }));
+    if (options.stdin) {
+      child.stdin.write(options.stdin);
+    }
     child.stdin.end();
   });
+}
+
+async function kubectlApplyYaml(yaml, namespace) {
+  const res = await kubectl(["apply", "-f", "-"], { namespace, stdin: yaml });
+  if (res.code !== 0) throw new Error(res.stderr || "kubectl apply failed.");
+}
+
+async function kubectlDelete(kind, name, namespace) {
+  const res = await kubectl(["delete", kind, name, "--ignore-not-found=true"], {
+    namespace,
+  });
+  if (res.code !== 0) {
+    console.warn(res.stderr || `kubectl delete ${kind}/${name} failed.`);
+  }
+}
+
+async function kubectlGetJobJson(jobName, namespace) {
+  const res = await kubectl(["get", "job", jobName, "-o", "json"], {
+    namespace,
+  });
+  if (res.code !== 0) throw new Error(res.stderr || "kubectl get job failed.");
+  return JSON.parse(res.stdout);
+}
+
+function jobTerminalStatus(jobJson) {
+  const failedCount = jobJson?.status?.failed;
+  if (typeof failedCount === "number" && failedCount > 0) return "failed";
+
+  const conditions = jobJson?.status?.conditions;
+  if (!Array.isArray(conditions)) return null;
+  const complete = conditions.find((c) => c?.type === "Complete" && c?.status === "True");
+  if (complete) return "succeeded";
+  const failed = conditions.find(
+    (c) =>
+      (c?.type === "Failed" || c?.type === "FailureTarget") && c?.status === "True"
+  );
+  if (failed) return "failed";
+  return null;
+}
+
+async function waitForJob(jobName, namespace, timeoutMs) {
+  const start = Date.now();
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    const jobJson = await kubectlGetJobJson(jobName, namespace);
+    const status = jobTerminalStatus(jobJson);
+    if (status) return status;
+    if (Date.now() - start > timeoutMs) return "timeout";
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, 750));
+  }
+}
+
+async function kubectlLogsForJob(jobName, namespace) {
+  const res = await kubectl(["logs", `job/${jobName}`], { namespace });
+  if (res.code !== 0) throw new Error(res.stderr || "kubectl logs failed.");
+  return res.stdout.trim();
+}
+
+function parseJsonFromLogs(logText) {
+  const trimmed = String(logText || "").trim();
+  if (!trimmed) throw new Error("No logs returned from job.");
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const first = trimmed.indexOf("{");
+    const last = trimmed.lastIndexOf("}");
+    if (first >= 0 && last > first) {
+      const slice = trimmed.slice(first, last + 1);
+      return JSON.parse(slice);
+    }
+    throw new Error("Job logs were not valid JSON.");
+  }
+}
+
+async function kubectlGetPodsJsonByJob(jobName, namespace) {
+  const res = await kubectl(
+    ["get", "pods", "-l", `job-name=${jobName}`, "-o", "json"],
+    { namespace }
+  );
+  if (res.code !== 0) throw new Error(res.stderr || "kubectl get pods failed.");
+  return JSON.parse(res.stdout);
+}
+
+function summarizePod(pod) {
+  const phase = pod?.status?.phase ?? "unknown";
+  const name = pod?.metadata?.name ?? "unknown";
+  const containerStatuses = Array.isArray(pod?.status?.containerStatuses)
+    ? pod.status.containerStatuses
+    : [];
+
+  const containers = containerStatuses.map((cs) => {
+    const state = cs?.state ?? {};
+    const waiting = state.waiting;
+    const running = state.running;
+    const terminated = state.terminated;
+
+    if (waiting) {
+      return {
+        name: cs?.name ?? "container",
+        state: "waiting",
+        reason: waiting.reason ?? null,
+        message: waiting.message ?? null,
+      };
+    }
+    if (terminated) {
+      return {
+        name: cs?.name ?? "container",
+        state: "terminated",
+        reason: terminated.reason ?? null,
+        exitCode: terminated.exitCode ?? null,
+        signal: terminated.signal ?? null,
+        message: terminated.message ?? null,
+      };
+    }
+    if (running) {
+      return {
+        name: cs?.name ?? "container",
+        state: "running",
+        startedAt: running.startedAt ?? null,
+      };
+    }
+    return { name: cs?.name ?? "container", state: "unknown" };
+  });
+
+  return { name, phase, containers };
+}
+
+async function collectJobDiagnostics(jobName, namespace) {
+  const diag = { jobName, namespace };
+  try {
+    const jobJson = await kubectlGetJobJson(jobName, namespace);
+    diag.job = {
+      active: jobJson?.status?.active ?? null,
+      succeeded: jobJson?.status?.succeeded ?? null,
+      failed: jobJson?.status?.failed ?? null,
+      conditions: jobJson?.status?.conditions ?? null,
+    };
+  } catch (e) {
+    diag.jobError = e?.message ?? String(e);
+  }
+
+  try {
+    const podsJson = await kubectlGetPodsJsonByJob(jobName, namespace);
+    const items = Array.isArray(podsJson?.items) ? podsJson.items : [];
+    diag.pods = items.slice(0, 3).map(summarizePod);
+
+    const firstPodName = items[0]?.metadata?.name;
+    if (firstPodName) {
+      diag.firstPodName = firstPodName;
+
+      const podEvents = await kubectl(
+        ["get", "events", "--field-selector", `involvedObject.name=${firstPodName}`, "-o", "json"],
+        { namespace }
+      );
+      if (podEvents.code === 0) {
+        const parsed = JSON.parse(podEvents.stdout);
+        const events = Array.isArray(parsed?.items) ? parsed.items : [];
+        diag.podEvents = events
+          .slice(-10)
+          .map((e) => ({
+            type: e?.type ?? null,
+            reason: e?.reason ?? null,
+            message: e?.message ?? null,
+            lastTimestamp: e?.lastTimestamp ?? null,
+          }));
+      } else {
+        diag.podEventsError = podEvents.stderr.trim();
+      }
+
+      const logs = await kubectl(["logs", `pod/${firstPodName}`, "--tail=200"], {
+        namespace,
+      });
+      if (logs.code === 0) {
+        diag.podLogsTail = logs.stdout.trim();
+      } else {
+        diag.podLogsError = logs.stderr.trim();
+      }
+
+      const describe = await kubectl(["describe", "pod", firstPodName], { namespace });
+      if (describe.code === 0) {
+        const text = describe.stdout;
+        diag.podDescribeTail = text.slice(Math.max(0, text.length - 4000));
+      } else {
+        diag.podDescribeError = describe.stderr.trim();
+      }
+    }
+  } catch (e) {
+    diag.podsError = e?.message ?? String(e);
+  }
+
+  return diag;
+}
+
+async function runK8sAgent({
+  namespace,
+  image,
+  configMapName,
+  jobName,
+  agentCode,
+  runnerCode,
+  urls,
+  timeoutMs,
+}) {
+  const urlsJson = JSON.stringify(urls);
+
+  const yaml = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${configMapName}
+  labels:
+    app: web-ide-agent
+data:
+  agent.js: |-
+${indentBlock(agentCode, 4)}
+  agent-runner.cjs: |-
+${indentBlock(runnerCode, 4)}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ${jobName}
+  labels:
+    app: web-ide-agent
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 300
+  template:
+    metadata:
+      labels:
+        app: web-ide-agent
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: agent
+          image: ${image}
+          imagePullPolicy: IfNotPresent
+          workingDir: /workspace
+          command: ["node","/workspace/agent-runner.cjs","/workspace/agent.js"]
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: AGENT_URLS
+              value: ${yamlSingleQuote(urlsJson)}
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1"
+              memory: "256Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: code
+              mountPath: /workspace
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: code
+          configMap:
+            name: ${configMapName}
+        - name: tmp
+          emptyDir: {}
+`;
+
+  await kubectlApplyYaml(yaml, namespace);
+
+  const terminal = await waitForJob(jobName, namespace, timeoutMs);
+  if (terminal === "timeout") {
+    const diag = await collectJobDiagnostics(jobName, namespace);
+    throw new Error(
+      `Kubernetes job timed out after ${timeoutMs}ms. Diagnostics: ${JSON.stringify(diag)}`
+    );
+  }
+
+  let logs = "";
+  try {
+    logs = await kubectlLogsForJob(jobName, namespace);
+  } catch (e) {
+    const diag = await collectJobDiagnostics(jobName, namespace);
+    throw new Error(
+      `Failed to read job logs. ${e?.message ?? String(e)}. Diagnostics: ${JSON.stringify(diag)}`
+    );
+  }
+  if (terminal === "failed") {
+    throw new Error(logs || "Kubernetes job failed (no logs).");
+  }
+
+  return parseJsonFromLogs(logs);
 }
 
 async function insertResults(pool, schemaName, results) {
@@ -252,11 +504,29 @@ async function processJob(pool, job, options) {
       agent.entry_file
     );
 
-    const output = await runDockerAgent({
+    if (!allowNetwork) {
+      console.warn(
+        `Job ${jobId}: allow_network=false requested, but network isolation is not enforced in Kubernetes mode.`
+      );
+    }
+
+    const agentCode = await fs.readFile(agentFilePath, "utf8");
+    const runnerCode = await fs.readFile(
+      path.join(process.cwd(), "scripts", "agent-runner.cjs"),
+      "utf8"
+    );
+
+    const k8sJobName = `agent-run-${jobId}`;
+    const k8sConfigMapName = `agent-run-${jobId}-cm`;
+
+    const output = await runK8sAgent({
+      namespace: options.k8sNamespace,
       image: options.runnerImage,
-      agentFilePath,
+      configMapName: k8sConfigMapName,
+      jobName: k8sJobName,
+      agentCode,
+      runnerCode,
       urls,
-      allowNetwork,
       timeoutMs: options.timeoutMs,
     });
 
@@ -265,15 +535,27 @@ async function processJob(pool, job, options) {
 
     await markSucceeded(pool, jobId, { inserted, results });
     console.log(`Job ${jobId} succeeded (inserted ${inserted}).`);
+
+    await kubectlDelete("job", k8sJobName, options.k8sNamespace);
+    await kubectlDelete("configmap", k8sConfigMapName, options.k8sNamespace);
   } catch (err) {
     await markFailed(pool, jobId, err?.message ?? String(err));
     console.error(`Job ${jobId} failed:`, err?.message ?? err);
+
+    try {
+      const k8sJobName = `agent-run-${jobId}`;
+      const k8sConfigMapName = `agent-run-${jobId}-cm`;
+      await kubectlDelete("job", k8sJobName, options.k8sNamespace);
+      await kubectlDelete("configmap", k8sConfigMapName, options.k8sNamespace);
+    } catch {
+      // ignore cleanup errors
+    }
   }
 }
 
 async function main() {
-  const runnerImage =
-    process.env.AGENT_RUNNER_IMAGE || "web-ide-agent-runner:latest";
+  const runnerImage = process.env.AGENT_RUNNER_IMAGE || "node:20-bookworm-slim";
+  const k8sNamespace = process.env.K8S_NAMESPACE || "default";
   const pollMs = Number(process.env.AGENT_WORKER_POLL_MS || "1000");
   const timeoutMs = Number(process.env.AGENT_RUN_TIMEOUT_MS || "30000");
 
@@ -281,7 +563,7 @@ async function main() {
   await ensureTables(pool);
 
   console.log(
-    `Agent worker started. image=${runnerImage} pollMs=${pollMs} timeoutMs=${timeoutMs}`
+    `Agent worker started (k8s). namespace=${k8sNamespace} image=${runnerImage} pollMs=${pollMs} timeoutMs=${timeoutMs}`
   );
 
   // eslint-disable-next-line no-constant-condition
@@ -293,7 +575,7 @@ async function main() {
       continue;
     }
     // eslint-disable-next-line no-await-in-loop
-    await processJob(pool, job, { runnerImage, timeoutMs });
+    await processJob(pool, job, { runnerImage, k8sNamespace, timeoutMs });
   }
 }
 
